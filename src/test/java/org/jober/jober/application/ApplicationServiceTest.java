@@ -1,6 +1,7 @@
 package org.jober.jober.application;
 
 import org.jober.jober.application.dto.ApplicationRequest;
+import org.jober.jober.application.dto.ApplicationResponse;
 import org.jober.jober.application.dto.StatusUpdateRequest;
 import org.jober.jober.common.enums.ApplicationStatus;
 import org.jober.jober.common.enums.UserRole;
@@ -19,7 +20,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.jober.jober.application.dto.CompanyCount;
+import org.jober.jober.common.enums.UserRole;
 
+import java.util.List;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -198,6 +202,108 @@ class ApplicationServiceTest {
 
         assertThrows(BadRequestException.class,
                 () -> applicationService.updateStatusByCompany(company1User, 22L, new StatusUpdateRequest(ApplicationStatus.INTERVIEWING)));
+    }
+
+    @Test
+    void getStaleApplications_asAdmin_returnsAllStaleApplications() {
+        CurrentUser admin = new CurrentUser(1L, UserRole.ADMIN);
+        LocalDateTime fixedNow = LocalDateTime.of(2026, 11, 29, 12, 0);
+        Clock fixedClock = Clock.fixed(fixedNow.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+
+        ApplicationService serviceWithClock = new ApplicationService(
+                applicationRepository, studentRepository, jobOfferRepository, fixedClock
+        );
+
+        Student student = new Student();
+        ReflectionTestUtils.setField(student, "id", 5L);
+        student.setFullName("Elena Dimitrova");
+
+        Company company = new Company();
+        ReflectionTestUtils.setField(company, "id", 1L);
+        company.setName("Acme Software");
+
+        JobOffer offer = new JobOffer();
+        ReflectionTestUtils.setField(offer, "id", 1L);
+        offer.setTitle("Java Intern");
+        offer.setCompany(company);
+
+        Application staleApp = new Application();
+        staleApp.setId(10L);
+        staleApp.setStudent(student);
+        staleApp.setJobOffer(offer);
+        staleApp.setStatus(ApplicationStatus.APPLIED);
+        staleApp.setUpdatedAt(fixedNow.minusDays(20));
+
+        LocalDateTime expectedCutoff = fixedNow.minusDays(14);
+        when(applicationRepository.findByStatusAndUpdatedAtBefore(ApplicationStatus.APPLIED, expectedCutoff))
+                .thenReturn(List.of(staleApp));
+
+        List<ApplicationResponse> result = serviceWithClock.getStaleApplications(admin);
+
+        assertEquals(1, result.size());
+        verify(applicationRepository).findByStatusAndUpdatedAtBefore(ApplicationStatus.APPLIED, expectedCutoff);
+        verifyNoMoreInteractions(applicationRepository);
+    }
+
+    @Test
+    void getStaleApplications_asCompany_returnsOnlyOwnCompanyStaleApplications() {
+        CurrentUser company = new CurrentUser(1L, UserRole.COMPANY);
+        LocalDateTime fixedNow = LocalDateTime.of(2026, 11, 29, 12, 0);
+        Clock fixedClock = Clock.fixed(fixedNow.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+
+        ApplicationService serviceWithClock = new ApplicationService(
+                applicationRepository, studentRepository, jobOfferRepository, fixedClock
+        );
+
+        LocalDateTime expectedCutoff = fixedNow.minusDays(14);
+        when(applicationRepository.findStaleByCompanyId(ApplicationStatus.APPLIED, expectedCutoff, 1L))
+                .thenReturn(List.of());
+
+        List<ApplicationResponse> result = serviceWithClock.getStaleApplications(company);
+
+        assertTrue(result.isEmpty());
+        verify(applicationRepository).findStaleByCompanyId(ApplicationStatus.APPLIED, expectedCutoff, 1L);
+    }
+
+    @Test
+    void getStaleApplications_asStudent_throwsForbidden() {
+        CurrentUser student = new CurrentUser(2L, UserRole.STUDENT);
+
+        assertThrows(ForbiddenException.class, () -> applicationService.getStaleApplications(student));
+        verifyNoInteractions(applicationRepository);
+    }
+
+    @Test
+    void getCompanyCountsForStudent_asStudent_returnsCounts() {
+        CurrentUser student = new CurrentUser(2L, UserRole.STUDENT);
+        CompanyCount count = new CompanyCount() {
+            @Override
+            public String getCompany() {
+                return "Acme Software";
+            }
+
+            @Override
+            public Long getTotal() {
+                return 2L;
+            }
+        };
+
+        when(applicationRepository.countByCompany(2L)).thenReturn(List.of(count));
+
+        List<CompanyCount> result = applicationService.getCompanyCountsForStudent(student);
+
+        assertEquals(1, result.size());
+        assertEquals("Acme Software", result.get(0).getCompany());
+        assertEquals(2L, result.get(0).getTotal());
+        verify(applicationRepository).countByCompany(2L);
+    }
+
+    @Test
+    void getCompanyCountsForStudent_asCompany_throwsForbidden() {
+        CurrentUser company = new CurrentUser(1L, UserRole.COMPANY);
+
+        assertThrows(ForbiddenException.class, () -> applicationService.getCompanyCountsForStudent(company));
+        verifyNoInteractions(applicationRepository);
     }
 
     private Application buildApplication(Long id, Student student, JobOffer offer, ApplicationStatus status, LocalDateTime updatedAt) {

@@ -20,6 +20,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.ResponseStatus;
+import org.jober.jober.application.dto.CompanyCount;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -27,6 +28,7 @@ import java.time.LocalDateTime;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.List;
 
 @Service
 public class ApplicationService {
@@ -193,6 +195,32 @@ public class ApplicationService {
         application.setUpdatedAt(LocalDateTime.now(clock));
 
         return ApplicationResponse.from(applicationRepository.save(application));
+    }
+
+    @Transactional(readOnly = true)
+    public List<ApplicationResponse> getStaleApplications(CurrentUser currentUser) {
+        LocalDateTime cutoff = LocalDateTime.now(clock).minusDays(14);
+
+        List<Application> stale;
+        if (currentUser.isAdmin()) {
+            stale = applicationRepository.findByStatusAndUpdatedAtBefore(ApplicationStatus.APPLIED, cutoff);
+        } else if (currentUser.isCompany()) {
+            stale = applicationRepository.findStaleByCompanyId(ApplicationStatus.APPLIED, cutoff, currentUser.id());
+        } else {
+            throw new ForbiddenException("Only COMPANY or ADMIN can view stale applications");
+        }
+
+        return stale.stream()
+                .map(ApplicationResponse::from)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<CompanyCount> getCompanyCountsForStudent(CurrentUser currentUser) {
+        if (!currentUser.isStudent()) {
+            throw new ForbiddenException("Only students can view application counts by company");
+        }
+        return applicationRepository.countByCompany(currentUser.id());
     }
 
     private Application findApplicationOrThrow(Long applicationId) {
